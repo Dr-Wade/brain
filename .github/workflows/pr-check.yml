@@ -23,13 +23,6 @@ jobs:
         with:
           fetch-depth: 2
 
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-
       - name: What changed
         id: changed
         run: |
@@ -40,10 +33,43 @@ jobs:
           # Services import the packages through their build, which Vitest's
           # import graph cannot follow: a package change runs every test.
           if touched '^packages/'; then all=true; fi
-          echo "all=$all" >> "$GITHUB_OUTPUT"
-          if [ "$all" = true ] || touched '^services/api/'; then echo "api=true"; else echo "api=false"; fi >> "$GITHUB_OUTPUT"
+          api=$all
+          if touched '^services/api/'; then api=true; fi
+          # An unchanged lockfile passed pnpm's supply-chain check
+          # (minimumReleaseAge) on the base: the install trusts it.
+          lockfile=false
+          if touched '^(pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc)$'; then lockfile=true; fi
+          { echo "all=$all"; echo "api=$api"; echo "lockfile=$lockfile"; } >> "$GITHUB_OUTPUT"
           printf '%s\n' "$files" | grep -E '\.(ts|vue|js|mjs|cjs)$' \
             | while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done > "$RUNNER_TEMP/lint.txt" || true
+
+      # pnpm at the version package.json pins, from its release: under a
+      # second, where pnpm/action-setup installs another one first (4–11 s).
+      - name: pnpm
+        run: |
+          version=$(jq -r '.packageManager | sub("^pnpm@"; "") | sub("\\+.*"; "")' package.json)
+          mkdir -p "$RUNNER_TEMP/pnpm"
+          curl -fsSL "https://github.com/pnpm/pnpm/releases/download/v$version/pnpm-linux-x64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/pnpm"
+          echo "$RUNNER_TEMP/pnpm" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install
+        env:
+          LOCKFILE: ${{ steps.changed.outputs.lockfile }}
+        run: |
+          if [ "$LOCKFILE" = true ]; then pnpm install --frozen-lockfile
+          else pnpm install --frozen-lockfile --trust-lockfile; fi
+
+      # Postgres only for the suites that need it: pulled and started while
+      # the job lints and builds, awaited before the tests.
+      - name: Start Postgres
+        if: steps.changed.outputs.api == 'true'
+        run: |
+          nohup docker compose up -d > "$RUNNER_TEMP/compose.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/compose.pid"
 
       - name: Lint changed files
         run: xargs -r -d '\n' pnpm exec eslint --max-warnings 0 --no-warn-ignored -- < "$RUNNER_TEMP/lint.txt"
@@ -54,10 +80,12 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      # Postgres only for the suites that need it.
-      - name: Start Postgres
+      - name: Postgres ready
         if: steps.changed.outputs.api == 'true'
-        run: docker compose up -d --wait && pnpm db:deploy
+        run: |
+          while kill -0 "$(cat "$RUNNER_TEMP/compose.pid")" 2>/dev/null; do sleep 1; done
+          cat "$RUNNER_TEMP/compose.log"
+          docker compose up -d --wait && pnpm db:deploy
 
       - name: Tests (all)
         if: steps.changed.outputs.all == 'true'
