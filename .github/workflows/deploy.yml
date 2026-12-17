@@ -5,6 +5,13 @@
 # deploy.md § The pipeline). A repository without Dokploy configured
 # (DOKPLOY_URL unset) stops after the suite: the template repository itself
 # never publishes.
+#
+# Configuration (the handbook's deploy.md § Configuration): GitHub stores no
+# secret. The deploy job logs in to Infisical with its own OIDC token and reads
+# DOKPLOY_TOKEN from the ci environment; it then writes the API's Dokploy env
+# as one vault reference per secret in Infisical's /brain/api.
+# Variables: DOKPLOY_URL, DOKPLOY_<SERVICE>_APP_ID, INFISICAL_URL,
+# INFISICAL_PROJECT_ID, INFISICAL_IDENTITY_ID.
 name: Deploy
 
 on:
@@ -89,10 +96,16 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write # the Infisical login
     strategy:
       matrix:
         service: ${{ fromJSON(needs.changes.outputs.services) }}
     steps:
+      # Only the list of names the API's deploy requires.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/env-required
+
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -109,11 +122,35 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}/$SERVICE"
           docker buildx imagetools create --tag "$image:$SHA" --tag "$image:latest" "$image:ci-$SHA"
 
+      # In the deploy job only: the image job, which runs the build, never
+      # holds the token. ci:/ holds what every repo of the Infisical project
+      # needs (DOKPLOY_TOKEN).
+      - name: CI secrets from Infisical
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ vars.INFISICAL_IDENTITY_ID }}
+          domain: ${{ vars.INFISICAL_URL }}
+          project-id: ${{ vars.INFISICAL_PROJECT_ID }}
+          env-slug: ci
+          secret-path: /
+
       # Fails the job when the deployment itself fails, not only the trigger.
       # One Actions variable per service: DOKPLOY_API_APP_ID, DOKPLOY_CLIENT_APP_ID.
-      - uses: Dr-Wade/dokploy-deploy-action@v1
+      # The API first gets its env from Infisical: names only pass through the
+      # job, Dokploy fetches the values, and the deploy stops before writing
+      # anything when the folder lacks a name in .github/env-required/api.json.
+      # The client is static files and reads no variable.
+      - uses: Dr-Wade/dokploy-deploy-action@50962bea0f6b1ebee12d2bc5ef71cd23e2c0d54b # v1.4.0
         with:
           dokploy_url: ${{ vars.DOKPLOY_URL }}
-          api_key: ${{ secrets.DOKPLOY_TOKEN }}
+          api_key: ${{ env.DOKPLOY_TOKEN }}
           application_id: ${{ vars[format('DOKPLOY_{0}_APP_ID', matrix.service == 'api' && 'API' || 'CLIENT')] }}
           wait_for_deployment: "true"
+          infisical_url: ${{ matrix.service == 'api' && vars.INFISICAL_URL || '' }}
+          infisical_identity_id: ${{ vars.INFISICAL_IDENTITY_ID }}
+          infisical_project_id: ${{ vars.INFISICAL_PROJECT_ID }}
+          infisical_environment: production
+          infisical_path: /brain/${{ matrix.service }}
+          vault_provider: infisical-personal-production
+          required_env_file: ${{ matrix.service == 'api' && '.github/env-required/api.json' || '' }}

@@ -1,0 +1,9 @@
+# The Infisical CLI's defaults for this repo, so `infisical run` and
+# `infisical export` need no flags (the handbook's deploy.md § Configuration).
+version: 1
+general:
+  domain: https://infisical.tombre.fr
+secrets-management:
+  project-id: 3243ca8d-e248-4038-9afd-9ad1e0f2c6b5
+  environment: local
+  secret-path: /brain
