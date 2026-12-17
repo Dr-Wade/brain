@@ -221,9 +221,11 @@ Public repo: Actions minutes are free, so the handbook's pipeline runs as is.
 - `pr-check.yml`: one job, only what the PR touches.
 - `build.yml`: the full suite with coverage and E2E, on every push to `main`
   (through `deploy.yml`) and on a PR labelled `full-ci`.
-- `deploy.yml`: after the suite, one image per changed service
+- `deploy.yml`: beside the suite, one image per changed service
   (`docker build --target api|client`) to `ghcr.io/dr-wade/brain/<service>`,
-  then a Dokploy redeploy. Variables `DOKPLOY_URL`, `DOKPLOY_API_APP_ID`,
+  pushed as `ci-<sha>`; once the suite passed, the deploy job tags it `<sha>`
+  and `latest` (a re-tag, not a rebuild) and redeploys it in Dokploy.
+  Variables `DOKPLOY_URL`, `DOKPLOY_API_APP_ID`,
   `DOKPLOY_CLIENT_APP_ID`, secret `DOKPLOY_TOKEN`. Without `DOKPLOY_URL` it
   stops after the suite.
 

@@ -1,7 +1,10 @@
-# Push to main: the full suite, then an image per changed service to GHCR,
-# then a Dokploy redeploy. Nothing publishes unless the full suite passed.
-# A repository without Dokploy configured (DOKPLOY_URL unset) stops after
-# the suite: the template repository itself never publishes.
+# Push to main: the full suite and, beside it, an image per changed service
+# pushed to GHCR as ci-<sha>, a tag nothing deploys from. Once both passed, the
+# deploy job gives the image its <sha> and latest tags and redeploys it in
+# Dokploy. Nothing deploys unless the full suite passed (the handbook's
+# deploy.md § The pipeline). A repository without Dokploy configured
+# (DOKPLOY_URL unset) stops after the suite: the template repository itself
+# never publishes.
 name: Deploy
 
 on:
@@ -36,8 +39,9 @@ jobs:
             api: ["services/api/**", "packages/**", "pnpm-lock.yaml", "Dockerfile", ".github/workflows/deploy.yml"]
             client: ["services/client/**", "packages/schemas/**", "pnpm-lock.yaml", "Dockerfile", ".github/workflows/deploy.yml"]
 
-  publish:
-    needs: [suite, changes]
+  # Beside the suite, not after it: the image is pushed as ci-<sha> only.
+  image:
+    needs: changes
     if: needs.changes.outputs.services != '[]' && needs.changes.outputs.services != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -56,24 +60,54 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The VM is thrown away after the job: removing the builder only costs time.
       - uses: docker/setup-buildx-action@v4
+        with:
+          cleanup: false
 
       # Registry names are lower case; the owner may not be (Dr-Wade).
       - name: Image name
         id: image
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.service }}" >> "$GITHUB_OUTPUT"
 
+      # mode=min: the final image's layers. max also exported the build stage
+      # on every build, for less than it saved.
       - uses: docker/build-push-action@v7
         with:
           context: .
           target: ${{ matrix.service }}
           push: true
           build-args: APP_VERSION=${{ github.sha }}
-          tags: |
-            ${{ steps.image.outputs.name }}:latest
-            ${{ steps.image.outputs.name }}:${{ github.sha }}
+          tags: ${{ steps.image.outputs.name }}:ci-${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.service }}
+
+  deploy:
+    needs: [suite, changes, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The suite passed on this commit: the image it built beside it gets the
+      # tags a deploy reads. A re-tag, nothing is rebuilt.
+      - name: Promote the image
+        env:
+          SERVICE: ${{ matrix.service }}
+          SHA: ${{ github.sha }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/$SERVICE"
+          docker buildx imagetools create --tag "$image:$SHA" --tag "$image:latest" "$image:ci-$SHA"
 
       # Fails the job when the deployment itself fails, not only the trigger.
       # One Actions variable per service: DOKPLOY_API_APP_ID, DOKPLOY_CLIENT_APP_ID.
