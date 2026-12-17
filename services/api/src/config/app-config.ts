@@ -8,14 +8,26 @@ const optional = unsetIfEmpty(z.string().optional());
 const splitUrls = (value: string) => value.split(/[\s,]+/).filter(Boolean);
 const isUrl = (value: string) => z.url().safeParse(value).success;
 
-const EnvSchema = z.object({
+/**
+ * Settings that differ between environments: a deploy must set them, so in
+ * production they have no default and a missing one stops the boot.
+ * Elsewhere (development, tests) APP_URL defaults to the dev client.
+ */
+export const REQUIRED_IN_PRODUCTION = ["APP_URL", "BETTER_AUTH_SECRET"] as const;
+
+/**
+ * The deploy checks Infisical for every variable without a default here, plus
+ * REQUIRED_IN_PRODUCTION, before it touches Dokploy:
+ * `.github/env-required/api.json`, which app-config.spec.ts keeps equal to this.
+ */
+export const baseSchema = z.object({
     NODE_ENV: unsetIfEmpty(z.enum(["development", "test", "production"]).default("development")),
     APP_VERSION: unsetIfEmpty(z.string().default("dev")),
     API_PORT: unsetIfEmpty(z.coerce.number().int().positive().default(4690)),
     DATABASE_URL: z.url(),
     // Where users reach the app. The client is served there and /api is routed
     // beside it, so this is better-auth's base URL and its only trusted origin.
-    APP_URL: unsetIfEmpty(z.url().default("http://localhost:4691")),
+    APP_URL: unsetIfEmpty(z.url().optional()),
     BETTER_AUTH_SECRET: optional,
     // Sign-in is GitHub only, and only for the one account named here (its
     // numeric id, which never changes). Unset: nobody can sign in.
@@ -53,17 +65,24 @@ const EnvSchema = z.object({
     BRIEF_AT: unsetIfEmpty(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "HH:MM").default("08:00")),
     SENTRY_DSN: optional,
     SENTRY_CLIENT_DSN: optional
-}).superRefine((env, ctx) => {
-    // Without a secret better-auth signs sessions with a well-known development
-    // key, so anyone could forge one. Refuse to start instead.
-    if (env.NODE_ENV === "production" && (!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length < 32)) {
-        ctx.addIssue({ code: "custom", path: ["BETTER_AUTH_SECRET"], message: "required in production, at least 32 characters" });
+});
+
+const EnvSchema = baseSchema.superRefine((env, ctx) => {
+    if (env.NODE_ENV === "production") {
+        for (const name of REQUIRED_IN_PRODUCTION) {
+            if (env[name] === undefined) ctx.addIssue({ code: "custom", path: [name], message: "required in production" });
+        }
+        // Without a secret better-auth signs sessions with a well-known development
+        // key, so anyone could forge one. Refuse to start instead.
+        if (env.BETTER_AUTH_SECRET && env.BETTER_AUTH_SECRET.length < 32) {
+            ctx.addIssue({ code: "custom", path: ["BETTER_AUTH_SECRET"], message: "at least 32 characters in production" });
+        }
     }
     // A bot without its webhook secret would accept updates from anyone.
     if (env.TELEGRAM_BOT_TOKEN && !env.TELEGRAM_WEBHOOK_SECRET) {
         ctx.addIssue({ code: "custom", path: ["TELEGRAM_WEBHOOK_SECRET"], message: "required with TELEGRAM_BOT_TOKEN" });
     }
-});
+}).transform(env => ({ ...env, APP_URL: env.APP_URL ?? "http://localhost:4691" }));
 
 /** The repos named in ISSUE_REPOS, trimmed, without empties. */
 export function issueRepos (env: Pick<Env, "ISSUE_REPOS">): string[] {

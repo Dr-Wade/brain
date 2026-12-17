@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 .env
+.env.tmp
 *.tsbuildinfo
 packages/database/src/generated/
 playwright-report/

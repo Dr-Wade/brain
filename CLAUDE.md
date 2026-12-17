@@ -169,6 +169,7 @@ No worker, no Redis: see "Where this departs from the handbook".
 ## Commands
 
 ```sh
+pnpm env:pull           # the root .env from Infisical (local:/brain); pull again after a change there
 pnpm db:up              # Postgres in Docker, on the project's own port
 pnpm db:migration <name> # a migration from the schema, without prompts; then pnpm db:deploy
 pnpm dev                # builds the packages, then watches everything
@@ -193,8 +194,16 @@ GitHub OAuth app whose callback is `http://localhost:4691/api/auth/callback/gith
   `design:paramtypes`).
 - **Generated, never edited:** `services/client/src/api/` and
   `services/api/openapi.json`; CI fails when they are stale.
-- **Configuration is read on first use** (`AppConfig`). A new variable goes in
-  the Zod schema there and in `.env.example`. The vault and the issue tool do
+- **Configuration is read on first use** (`AppConfig`), and its Zod schema is
+  the list of variables: there is no `.env.example`. The values live in
+  Infisical (project personal): `local:/brain` for development, read by
+  `pnpm env:pull` into the root `.env` (never edited by hand) or by
+  `infisical run -- <command>`; `production:/brain/api` for the deploy. A
+  setting that differs between environments has no default in production
+  (`REQUIRED_IN_PRODUCTION`: `APP_URL`, `BETTER_AUTH_SECRET`). A variable a
+  deploy must set also goes in `.github/env-required/api.json` (the config spec
+  fails until the two agree), and its value in Infisical: the schema is an
+  agent's change, the value a person's. The vault and the issue tool do
   nothing when unconfigured: the tools answer "not configured" as tool errors.
 - **Expected failures are tool errors, not exceptions** (`answer()` in
   `tools.ts`): the model can explain them. Anything else throws.
@@ -224,14 +233,20 @@ Public repo: Actions minutes are free, so the handbook's pipeline runs as is.
 - `deploy.yml`: after the suite, one image per changed service
   (`docker build --target api|client`) to `ghcr.io/dr-wade/brain/<service>`,
   then a Dokploy redeploy. Variables `DOKPLOY_URL`, `DOKPLOY_API_APP_ID`,
-  `DOKPLOY_CLIENT_APP_ID`, secret `DOKPLOY_TOKEN`. Without `DOKPLOY_URL` it
-  stops after the suite.
+  `DOKPLOY_CLIENT_APP_ID`, `INFISICAL_URL`, `INFISICAL_PROJECT_ID`,
+  `INFISICAL_IDENTITY_ID`; no secret: the job logs in to Infisical with its
+  GitHub OIDC token and reads `DOKPLOY_TOKEN` from `ci:/`. Without
+  `DOKPLOY_URL` it stops after the suite.
 
 Dokploy (the tombre server), project "Brain": a Postgres, an `API` app
 (image `ghcr.io/dr-wade/brain/api:latest`, port 3000) and a `Client` app
 (`ghcr.io/dr-wade/brain/client:latest`, port 80). Domain `brain.tombre.fr`:
 `/api` **and `/.well-known`** to the API, everything else to the client.
-The API takes `DATABASE_URL`, `APP_URL=https://brain.tombre.fr`,
+**The API's Dokploy env is written by the deploy, never by hand**: before each
+redeploy it becomes one `${{vault.infisical-personal-production./brain/api:KEY}}`
+reference per secret in that Infisical folder, and the deploy fails first when
+the folder lacks a name in `.github/env-required/api.json`. The client reads no
+variable. The API takes `DATABASE_URL`, `APP_URL=https://brain.tombre.fr`,
 `BETTER_AUTH_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`,
 `ALLOWED_GITHUB_ID`, `VAULT_REPO`, `VAULT_TOKEN`, and optionally `ISSUE_REPOS`,
 `ISSUE_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_ALLOWED_USER_ID`,
@@ -239,10 +254,11 @@ The API takes `DATABASE_URL`, `APP_URL=https://brain.tombre.fr`,
 starts, registers the Telegram webhook (production only), and runs the meeting pass at
 `MEETINGS_RUN_AT` (and at start, when that hour has passed and today's pass has not run).
 
-The workflow's `DOKPLOY_TOKEN` is a Dokploy API key of its own,
-`github-actions-brain`: revoke it in Dokploy to cut the pipeline off without
-touching anything else. It is created with `rateLimitEnabled: false`: a key
-created through Dokploy's API otherwise allows 10 requests a day, and one
+The workflow's `DOKPLOY_TOKEN` (in Infisical's `ci:/`, shared by the personal
+project's repos) is a Dokploy API key: revoke it in Dokploy, or remove the repo
+from the CI identity's OIDC claims in Infisical, to cut the pipeline off.
+The key needs `rateLimitEnabled: false`: a key created through Dokploy's API
+otherwise allows 10 requests a day, and one
 deploy with its status polling spends about five; past that, the deploy
 action reports a 401. The GHCR packages `brain/api` and `brain/client` must
 be public: Dokploy pulls them without credentials.

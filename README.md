@@ -7,18 +7,23 @@ notes, and file GitHub issues — by text or by voice.
 
 ## Develop
 
-Needs Node 26, pnpm (the version in `package.json`) and a Postgres (Docker, or
-any local Postgres 18 on `POSTGRES_PORT`).
+Needs Node 26, pnpm (the version in `package.json`), a Postgres (Docker, or
+any local Postgres 18 on `POSTGRES_PORT`) and the
+[Infisical CLI](https://infisical.com/docs/cli/overview), logged in once
+(`infisical login --domain <instance>`; `.infisical.yaml` names the instance,
+project and folder).
 
 ```sh
-cp .env.example .env
 pnpm install
+pnpm env:pull            # the root .env from Infisical's local environment
 pnpm db:up && pnpm db:deploy
-pnpm dev
+pnpm dev                 # or, without a .env: infisical run -- pnpm dev
 ```
 
-The app is on the `CLIENT_PORT` from `.env`. `pnpm check` runs lint, typecheck
-and tests.
+The configuration lives in Infisical, never in the repo: the API's Zod schema
+(`services/api/src/config/app-config.ts`) lists the variables. The app is on
+the `CLIENT_PORT` (4691 unless set). `pnpm check` runs lint, typecheck and
+tests.
 
 | | |
 | --- | --- |

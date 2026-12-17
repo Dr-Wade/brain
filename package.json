@@ -19,6 +19,7 @@
         "test:coverage": "vitest run --coverage",
         "e2e": "playwright test",
         "check": "pnpm build:packages && pnpm lint && pnpm typecheck && pnpm test",
+        "env:pull": "sh -c 'umask 077 && infisical export --format=dotenv > .env.tmp && mv .env.tmp .env'",
         "db:up": "docker compose up -d --wait",
         "db:down": "docker compose down",
         "db:migrate": "pnpm --filter @brain/database migrate:dev",
