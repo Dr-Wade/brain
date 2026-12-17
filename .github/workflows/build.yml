@@ -22,20 +22,41 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v6
+      # pnpm at the version package.json pins, from its release: under a
+      # second, where pnpm/action-setup installs another one first (4–11 s).
+      - name: pnpm
+        run: |
+          version=$(jq -r '.packageManager | sub("^pnpm@"; "") | sub("\\+.*"; "")' package.json)
+          mkdir -p "$RUNNER_TEMP/pnpm"
+          curl -fsSL "https://github.com/pnpm/pnpm/releases/download/v$version/pnpm-linux-x64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/pnpm"
+          echo "$RUNNER_TEMP/pnpm" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      # Checks the lockfile against minimumReleaseAge: the image builds beside
+      # this suite trust it (--trust-lockfile), and deploy only if this passed.
       - run: pnpm install --frozen-lockfile
 
+      # Pulled and started while the job builds, lints and typechecks; awaited
+      # before migrating.
       - name: Start Postgres
-        run: docker compose up -d --wait
+        run: |
+          nohup docker compose up -d > "$RUNNER_TEMP/compose.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/compose.pid"
 
       - run: pnpm build
-      - run: pnpm db:deploy
       - run: pnpm lint
       - run: pnpm typecheck
+
+      - name: Postgres ready
+        run: |
+          while kill -0 "$(cat "$RUNNER_TEMP/compose.pid")" 2>/dev/null; do sleep 1; done
+          cat "$RUNNER_TEMP/compose.log"
+          docker compose up -d --wait
+
+      - run: pnpm db:deploy
       - run: pnpm test:coverage
 
       - name: OpenAPI and client SDK are up to date
@@ -44,10 +65,19 @@ jobs:
           git diff --exit-code -- services/api/openapi.json services/client/src/api \
             || { echo "::error::Run 'pnpm openapi' and commit the result."; exit 1; }
 
+      # The headless shell only, cached on Playwright's version, and no
+      # --with-deps: the runner image already has Chromium's libraries.
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-shell
+      - run: pnpm exec playwright install --only-shell chromium
+
       - name: E2E
-        run: |
-          pnpm exec playwright install --with-deps chromium
-          pnpm e2e
+        run: pnpm e2e
 
       - uses: actions/upload-artifact@v7
         if: failure()
