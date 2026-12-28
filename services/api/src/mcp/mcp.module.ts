@@ -1,4 +1,4 @@
-import { Readable } from "node:stream";
+import { pipeline, Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 
 import { requireMcpAuth } from "@better-auth/mcp";
@@ -73,14 +73,21 @@ export class McpController {
     // The bearer token, not a session cookie, guards this route (McpEndpoint).
     @All()
     async handle (@Req() req: ExpressRequest, @Res() res: ExpressResponse): Promise<void> {
-        const response = await this.endpoint.handle(toFetchRequest(req, this.config.env.APP_URL));
+        // Claude keeps a `subscriptions/listen` stream open and ends it by hanging
+        // up. Unless that reaches the MCP handler, the stream lives on for good,
+        // buffering a keep-alive every 15 seconds that nobody reads.
+        const disconnected = new AbortController();
+        res.once("close", () => disconnected.abort());
+        const response = await this.endpoint.handle(toFetchRequest(req, this.config.env.APP_URL, disconnected.signal));
         res.status(response.status);
         response.headers.forEach((value, name) => res.setHeader(name, value));
         if (!response.body) {
             res.end();
             return;
         }
-        Readable.fromWeb(response.body as NodeReadableStream).pipe(res);
+        // Unlike pipe(), pipeline() also cancels the body when the client leaves.
+        // That is how these streams normally end, so its error is not one.
+        pipeline(Readable.fromWeb(response.body as NodeReadableStream), res, () => {});
     }
 }
 
@@ -88,7 +95,7 @@ export class McpController {
  * The Express request as a fetch Request on the public URL (the token's
  * audience is checked against it). Express has already parsed a JSON body.
  */
-export function toFetchRequest (req: ExpressRequest, appUrl: string): Request {
+export function toFetchRequest (req: ExpressRequest, appUrl: string, signal?: AbortSignal): Request {
     const headers = new Headers();
     for (const [name, value] of Object.entries(req.headers)) {
         if (value === undefined) {
@@ -105,7 +112,7 @@ export function toFetchRequest (req: ExpressRequest, appUrl: string): Request {
         // The length Express read no longer matches a re-serialised body.
         headers.delete("content-length");
     }
-    return new Request(new URL(req.originalUrl, appUrl), { method: req.method, headers, body });
+    return new Request(new URL(req.originalUrl, appUrl), { method: req.method, headers, body, signal });
 }
 
 @Module({
